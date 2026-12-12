@@ -40,13 +40,20 @@ export function ChatProvider({ children }) {
   }, [friends, profile])
 
   useEffect(() => {
+    let active = true
     Promise.all([getAllRecords('friends'), getAllRecords('conversations')])
       .then(([friendRows, conversationRows]) => {
+        if (!active) return
         setFriends(friendRows)
         setConversations(conversationRows)
+        setConnectionStates({})
       })
-      .finally(() => setLoading(false))
-  }, [])
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [profile?.id])
 
   useEffect(() => {
     if (!profile?.id) return undefined
@@ -230,18 +237,19 @@ export function ChatProvider({ children }) {
     })
   }
 
-  async function saveFriend(friend) {
+  const saveFriend = useCallback(async (friend) => {
+    const peerId = getPeerId(friend)
+    const existingFriend = peerId && friendsRef.current.find((item) => getPeerId(item) === peerId)
     const record = {
-      id: friend.id || crypto.randomUUID(),
+      id: friend.id || existingFriend?.id || crypto.randomUUID(),
       displayName: friend.displayName,
       avatar: friend.avatar || null,
       invitationId: friend.invitationId || null,
-      peerId: friend.peerId || null,
+      peerId,
       connectionStatus: 'not_connected',
       createdAt: Date.now(),
     }
     await putRecord('friends', record)
-    const peerId = getPeerId(record)
     if (peerId) {
       const removedPeers = await getRecord('connection_metadata', REMOVED_PEERS_RECORD)
       await putRecord('connection_metadata', {
@@ -249,9 +257,9 @@ export function ChatProvider({ children }) {
         peerIds: (removedPeers?.peerIds || []).filter((id) => id !== peerId),
       })
     }
-    setFriends((current) => [...current.filter((item) => item.id !== record.id), record])
+    setFriends((current) => [...current.filter((item) => item.id !== record.id && (!peerId || getPeerId(item) !== peerId)), record])
     return record
-  }
+  }, [])
 
   const connectToFriend = useCallback((friend) => {
     const peerId = getPeerId(friend)

@@ -23,6 +23,24 @@ export default function Chat() {
   }, [friendId, messagesRevision])
 
   useEffect(() => {
+    const viewport = window.visualViewport
+    const updateVisibleHeight = () => {
+      const height = viewport?.height || window.innerHeight
+      document.documentElement.style.setProperty('--visible-viewport-height', `${height}px`)
+    }
+    updateVisibleHeight()
+    viewport?.addEventListener('resize', updateVisibleHeight)
+    viewport?.addEventListener('scroll', updateVisibleHeight)
+    window.addEventListener('resize', updateVisibleHeight)
+    return () => {
+      viewport?.removeEventListener('resize', updateVisibleHeight)
+      viewport?.removeEventListener('scroll', updateVisibleHeight)
+      window.removeEventListener('resize', updateVisibleHeight)
+      document.documentElement.style.removeProperty('--visible-viewport-height')
+    }
+  }, [])
+
+  useEffect(() => {
     if (friend && peerStatus === 'online') connectToFriend(friend)
   }, [friend, peerStatus, connectToFriend])
 

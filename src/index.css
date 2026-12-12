@@ -266,7 +266,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   .form-heading h1 { font-size: 32px; }
   .dashboard-page, .friends-page, .settings-page { padding: 18px 16px 86px; }
   .dashboard-page { max-width: none; }
-  .chat-page { height: calc(100svh - 68px - env(safe-area-inset-top)); grid-template-rows: 64px minmax(0, 1fr) 68px; }
+  .chat-page { height: calc(var(--visible-viewport-height, 100svh) - 68px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); min-height: 0; overflow: hidden; grid-template-rows: 64px minmax(0, 1fr) calc(68px + env(safe-area-inset-bottom)); }
   .mobile-back { display: grid; }
   .chat-header { padding: 0 10px; }
   .chat-header .connect-button { padding: 0 8px; }
@@ -274,7 +274,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   .message-area { padding: 18px 12px; }
   .message-bubble { max-width: 82%; }
   .message-actions { display: none; }
-  .composer { padding: 8px 10px; }
+  .composer { padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
   .emoji-button { display: none; }
   .friends-add-grid { grid-template-columns: 1fr; }
   .friend-panel { min-height: 0; }

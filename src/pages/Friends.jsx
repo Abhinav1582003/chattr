@@ -24,19 +24,41 @@ export default function Friends() {
   useEffect(() => {
     if (!scannerOpen) return undefined
     let active = true
+    let handled = false
     let controls
     const reader = new BrowserQRCodeReader()
 
-    reader.decodeFromVideoDevice(undefined, videoRef.current, (result) => {
-      if (!result || !active) return
+    reader.decodeFromVideoDevice(undefined, videoRef.current, async (result) => {
+      if (!result || !active || handled) return
       const code = result.getText()
-      setImportCode(code)
+      let invitationData
       try {
-        const decoded = JSON.parse(code)
-        if (decoded.type === 'chattr-profile-invitation') setName(decoded.name || '')
-      } catch {}
-      setScannerOpen(false)
-      setScanError('')
+        invitationData = JSON.parse(code)
+        if (invitationData.type !== 'chattr-profile-invitation' || !invitationData.userId || typeof invitationData.name !== 'string' || !invitationData.name.trim()) throw new Error()
+      } catch {
+        handled = true
+        setScanError('This QR code is not a valid Chattr invitation.')
+        return
+      }
+      if (invitationData.userId === profile?.id) {
+        handled = true
+        setScanError('You cannot add your own invitation.')
+        return
+      }
+
+      handled = true
+      try {
+        await saveFriend({
+          displayName: invitationData.name.trim(),
+          invitationId: code,
+          peerId: invitationData.peerId || invitationData.userId,
+        })
+        setScannerOpen(false)
+        setScanError('')
+        setTab('people')
+      } catch {
+        setScanError('Could not save this friend. Please try again.')
+      }
     }).then((scannerControls) => {
       controls = scannerControls
       if (!active) controls.stop()
@@ -48,7 +70,7 @@ export default function Friends() {
       active = false
       controls?.stop()
     }
-  }, [scannerOpen])
+  }, [profile?.id, saveFriend, scannerOpen])
 
   async function copyInvitation() {
     await navigator.clipboard.writeText(invitation)

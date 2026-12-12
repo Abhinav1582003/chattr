@@ -62,7 +62,10 @@ export function AuthProvider({ children }) {
   }
 
   async function deleteProfile() {
-    await clearStore('users')
+    await Promise.all([
+      'users', 'friends', 'conversations', 'messages', 'attachments',
+      'pending_messages', 'settings', 'connection_metadata', 'app_meta',
+    ].map(clearStore))
     writeSessionState(null)
     setProfile(null)
     setLocked(false)
