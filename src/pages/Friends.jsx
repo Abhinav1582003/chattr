@@ -9,7 +9,7 @@ import { useChat } from '../context/ChatContext'
 export default function Friends() {
   const navigate = useNavigate()
   const { profile } = useAuth()
-  const { friends, connectionStates, saveFriend, removeFriend } = useChat()
+  const { friends, connectionStates, connectToFriend, saveFriend, removeFriend } = useChat()
   const [tab, setTab] = useState('add')
   const [name, setName] = useState('')
   const [importCode, setImportCode] = useState('')
@@ -48,11 +48,12 @@ export default function Friends() {
 
       handled = true
       try {
-        await saveFriend({
+        const savedFriend = await saveFriend({
           displayName: invitationData.name.trim(),
           invitationId: code,
           peerId: invitationData.peerId || invitationData.userId,
         })
+        connectToFriend(savedFriend)
         setScannerOpen(false)
         setScanError('')
         setTab('people')
@@ -70,7 +71,7 @@ export default function Friends() {
       active = false
       controls?.stop()
     }
-  }, [profile?.id, saveFriend, scannerOpen])
+  }, [connectToFriend, profile?.id, saveFriend, scannerOpen])
 
   async function copyInvitation() {
     await navigator.clipboard.writeText(invitation)
@@ -98,7 +99,8 @@ export default function Friends() {
       setFormError('You cannot add your own invitation.')
       return
     }
-    await saveFriend({ displayName, invitationId: importCode.trim() || null, peerId })
+    const savedFriend = await saveFriend({ displayName, invitationId: importCode.trim() || null, peerId })
+    if (peerId) connectToFriend(savedFriend)
     setName('')
     setImportCode('')
   }

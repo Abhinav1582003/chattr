@@ -26,6 +26,8 @@ export function ChatProvider({ children }) {
   const [messagesRevision, setMessagesRevision] = useState(0)
   const peerRef = useRef(null)
   const connectionsRef = useRef(new Map())
+  const connectingFriendIdsRef = useRef(new Set())
+  const pendingConnectionsRef = useRef(new Map())
   const pendingFlushRef = useRef(new Set())
   const attachConnectionRef = useRef(null)
   const friendsRef = useRef(friends)
@@ -60,6 +62,8 @@ export function ChatProvider({ children }) {
 
     const peer = new Peer(profile.id, { host: '0.peerjs.com', port: 443, path: '/', secure: true })
     const activeConnections = connectionsRef.current
+    const pendingConnections = pendingConnectionsRef.current
+    const connectingFriendIds = connectingFriendIdsRef.current
     peerRef.current = peer
 
     async function flushPendingMessages(connection, friend) {
@@ -109,12 +113,18 @@ export function ChatProvider({ children }) {
         current.close()
       }
       connectionsRef.current.set(friend.id, connection)
+      connectingFriendIds.add(friend.id)
       setConnectionStates((current) => ({ ...current, [friend.id]: 'connecting' }))
 
-      connection.on('open', () => {
+      let openHandled = false
+      const handleOpen = () => {
+        if (openHandled) return
+        openHandled = true
+        connectingFriendIds.delete(friend.id)
         setConnectionStates((current) => ({ ...current, [friend.id]: 'connected' }))
         flushPendingMessages(connection, friend)
-      })
+      }
+      connection.on('open', handleOpen)
 
       connection.on('data', async (data) => {
         try {
@@ -151,16 +161,31 @@ export function ChatProvider({ children }) {
       connection.on('close', () => {
         if (connectionsRef.current.get(friend.id) !== connection) return
         connectionsRef.current.delete(friend.id)
+        connectingFriendIds.delete(friend.id)
         setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
       })
       connection.on('error', () => {
         if (connectionsRef.current.get(friend.id) !== connection) return
+        connectingFriendIds.delete(friend.id)
         setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
       })
+      if (connection.open) handleOpen()
     }
 
     attachConnectionRef.current = attachConnection
-    peer.on('open', () => setPeerStatusState({ profileId: profile.id, status: 'online' }))
+    peer.on('open', () => {
+      setPeerStatusState({ profileId: profile.id, status: 'online' })
+      for (const friend of pendingConnections.values()) {
+        const peerId = getPeerId(friend)
+        if (!peerId) continue
+        const connection = peer.connect(peerId, {
+          reliable: true,
+          metadata: { profileId: profile.id, name: profileRef.current?.displayName, initiatorId: profile.id },
+        })
+        attachConnection(connection, friend)
+      }
+      pendingConnections.clear()
+    })
     peer.on('connection', async (connection) => {
       const removedPeers = await getRecord('connection_metadata', REMOVED_PEERS_RECORD)
       if (removedPeers?.peerIds?.includes(connection.peer)) {
@@ -169,6 +194,7 @@ export function ChatProvider({ children }) {
       }
       let friend = friendsRef.current.find((item) => getPeerId(item) === connection.peer)
       const metadata = connection.metadata
+      let newFriend = false
       if (!friend && metadata?.profileId === connection.peer && typeof metadata.name === 'string' && metadata.name.trim()) {
         friend = {
           id: crypto.randomUUID(),
@@ -179,18 +205,26 @@ export function ChatProvider({ children }) {
           connectionStatus: 'not_connected',
           createdAt: Date.now(),
         }
-        await putRecord('friends', friend)
+        newFriend = true
+      }
+      if (!friend) {
+        connection.close()
+        return
+      }
+      if (newFriend) {
         friendsRef.current = [...friendsRef.current, friend]
         setFriends((current) => [...current.filter((item) => getPeerId(item) !== connection.peer), friend])
       }
-      if (friend) attachConnection(connection, friend)
-      else connection.close()
+      attachConnection(connection, friend)
+      if (newFriend) await putRecord('friends', friend)
     })
     peer.on('disconnected', () => setPeerStatusState({ profileId: profile.id, status: 'disconnected' }))
     peer.on('error', () => setPeerStatusState({ profileId: profile.id, status: 'offline' }))
 
     return () => {
       activeConnections.clear()
+      pendingConnections.clear()
+      connectingFriendIds.clear()
       peer.destroy()
     }
   }, [profile?.id])
@@ -264,12 +298,14 @@ export function ChatProvider({ children }) {
   const connectToFriend = useCallback((friend) => {
     const peerId = getPeerId(friend)
     const peer = peerRef.current
-    if (!peerId || !peer?.open) return false
+    if (!peerId || !peer) return false
     const current = connectionsRef.current.get(friend.id)
     if (current?.open) return true
-    if (current && connectionStates[friend.id] === 'connecting') return true
-
-    setConnectionStates((state) => ({ ...state, [friend.id]: 'connecting' }))
+    if (connectingFriendIdsRef.current.has(friend.id)) return true
+    if (!peer.open) {
+      pendingConnectionsRef.current.set(friend.id, friend)
+      return true
+    }
 
     const connection = peer.connect(peerId, {
       reliable: true,
@@ -277,7 +313,7 @@ export function ChatProvider({ children }) {
     })
     attachConnectionRef.current?.(connection, friend)
     return true
-  }, [connectionStates])
+  }, [])
 
   async function sendChatMessage(friend, message) {
     const peerId = getPeerId(friend)
