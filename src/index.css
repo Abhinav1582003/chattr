@@ -243,9 +243,9 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .secondary-button:hover, .icon-button:hover, .settings-row:hover, .chat-list-item:hover, .person-row:hover { border-color: color-mix(in srgb, var(--accent) 20%, var(--border)); }
 
 @media (max-width: 760px) {
-  .app-shell { display: block; padding-bottom: 68px; }
+  .app-shell { display: block; padding-top: calc(68px + env(safe-area-inset-top)); }
   .rail { display: none; }
-  .mobile-nav { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: 68px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(14px); display: grid; grid-template-columns: repeat(4, 1fr); }
+  .mobile-nav { position: fixed; z-index: 40; left: 0; right: 0; top: 0; height: calc(68px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(14px); display: grid; grid-template-columns: repeat(4, 1fr); }
   .mobile-nav-link { color: var(--muted); text-decoration: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 10px; }
   .mobile-nav-link.active { color: var(--accent); }
   .welcome-header { height: 68px; padding: 0 20px; }
@@ -261,7 +261,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   .form-heading h1 { font-size: 32px; }
   .dashboard-page, .friends-page, .settings-page { padding: 18px 16px 86px; }
   .dashboard-page { max-width: none; }
-  .chat-page { height: calc(100svh - 68px); grid-template-rows: 64px minmax(0, 1fr) 68px; }
+  .chat-page { height: calc(100svh - 68px - env(safe-area-inset-top)); grid-template-rows: 64px minmax(0, 1fr) 68px; }
   .mobile-back { display: grid; }
   .chat-header { padding: 0 10px; }
   .chat-header .connect-button { padding: 0 8px; }
