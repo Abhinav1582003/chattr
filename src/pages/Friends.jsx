@@ -56,7 +56,7 @@ export default function Friends() {
         connectToFriend(savedFriend)
         setScannerOpen(false)
         setScanError('')
-        setTab('people')
+        navigate(`/chats/${savedFriend.id}`)
       } catch {
         setScanError('Could not save this friend. Please try again.')
       }
@@ -71,7 +71,7 @@ export default function Friends() {
       active = false
       controls?.stop()
     }
-  }, [connectToFriend, profile?.id, saveFriend, scannerOpen])
+  }, [connectToFriend, navigate, profile?.id, saveFriend, scannerOpen])
 
   async function copyInvitation() {
     await navigator.clipboard.writeText(invitation)
@@ -103,6 +103,7 @@ export default function Friends() {
     if (peerId) connectToFriend(savedFriend)
     setName('')
     setImportCode('')
+    navigate(`/chats/${savedFriend.id}`)
   }
 
   return (

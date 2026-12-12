@@ -1,10 +1,42 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { Peer } from 'peerjs'
 import { deleteRecord, getAllRecords, getRecord, putRecord, clearStore } from '../services/database/db'
+import { APP_CONFIG } from '../constants/config'
 import { useAuth } from './AuthContext'
 
 const ChatContext = createContext(null)
 const REMOVED_PEERS_RECORD = 'removed_peers'
+const ATTACHMENT_CHUNK_SIZE = 12 * 1024
+const MAX_DATA_CHANNEL_BUFFER = 1024 * 1024
+
+async function sendMessagePayload(connection, message) {
+  connection.send({ type: 'message', message })
+
+  for (const attachmentId of message.attachmentIds || []) {
+    const attachment = await getRecord('attachments', attachmentId)
+    if (!attachment?.blob || attachment.size > APP_CONFIG.maxAttachmentSize) throw new Error('Attachment is unavailable or too large.')
+
+    connection.send({
+      type: 'attachment-start',
+      messageId: message.id,
+      attachmentId,
+      fileName: attachment.fileName,
+      mimeType: attachment.mimeType,
+      size: attachment.size,
+    })
+
+    for (let offset = 0; offset < attachment.size; offset += ATTACHMENT_CHUNK_SIZE) {
+      while (connection.open && connection.dataChannel?.bufferedAmount > MAX_DATA_CHANNEL_BUFFER) {
+        await new Promise((resolve) => window.setTimeout(resolve, 25))
+      }
+      if (!connection.open) throw new Error('Connection closed during attachment transfer.')
+      const chunk = await attachment.blob.slice(offset, offset + ATTACHMENT_CHUNK_SIZE).arrayBuffer()
+      connection.send({ type: 'attachment-chunk', attachmentId, offset, chunk: new Uint8Array(chunk) })
+    }
+
+    connection.send({ type: 'attachment-end', messageId: message.id, attachmentId })
+  }
+}
 
 function getPeerId(friend) {
   if (friend.peerId) return friend.peerId
@@ -29,6 +61,7 @@ export function ChatProvider({ children }) {
   const connectingFriendIdsRef = useRef(new Set())
   const pendingConnectionsRef = useRef(new Map())
   const pendingFlushRef = useRef(new Set())
+  const incomingAttachmentsRef = useRef(new Map())
   const attachConnectionRef = useRef(null)
   const friendsRef = useRef(friends)
   const profileRef = useRef(profile)
@@ -80,7 +113,7 @@ export function ChatProvider({ children }) {
         for (let index = 0; index < pending.length; index += 1) {
           if (!connection.open) break
           try {
-            connection.send({ type: 'message', message: pending[index].payload })
+            await sendMessagePayload(connection, pending[index].payload)
           } catch {
             await Promise.all(pending.slice(index).map((item) => Promise.all([
               putRecord('pending_messages', { ...item, status: 'pending' }),
@@ -126,42 +159,121 @@ export function ChatProvider({ children }) {
       }
       connection.on('open', handleOpen)
 
-      connection.on('data', async (data) => {
+      async function acknowledgeReceivedMessage(messageId) {
         try {
-          if (data?.type === 'message' && typeof data.message?.content === 'string' && data.message.content.length <= 50000) {
+          const message = await getRecord('messages', messageId)
+          if (!message) return
+          const attachments = await Promise.all((message.attachmentIds || []).map((id) => getRecord('attachments', id)))
+          if (attachments.some((attachment) => !attachment)) return
+          await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
+          connection.send({ type: 'ack', messageId })
+          setMessagesRevision((revision) => revision + 1)
+        } catch {}
+      }
+
+      connection.on('data', (data) => {
+        if (data?.type === 'attachment-start') {
+          const validType = data.mimeType === 'application/pdf' || data.mimeType?.startsWith('image/')
+          if (typeof data.attachmentId !== 'string' || typeof data.messageId !== 'string' ||
+              typeof data.fileName !== 'string' || data.fileName.length > 255 || !validType ||
+              !Number.isInteger(data.size) || data.size < 0 || data.size > APP_CONFIG.maxAttachmentSize) return
+          incomingAttachmentsRef.current.set(data.attachmentId, {
+            peerId: connection.peer,
+            messageId: data.messageId,
+            fileName: data.fileName,
+            mimeType: data.mimeType,
+            size: data.size,
+            receivedSize: 0,
+            chunks: [],
+          })
+          return
+        }
+
+        if (data?.type === 'attachment-chunk') {
+          const transfer = incomingAttachmentsRef.current.get(data.attachmentId)
+          const chunk = data.chunk
+          if (!transfer || transfer.peerId !== connection.peer || data.offset !== transfer.receivedSize) return
+          const bytes = chunk instanceof Uint8Array
+            ? chunk
+            : chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : null
+          if (!bytes || transfer.receivedSize + bytes.byteLength > transfer.size) {
+            incomingAttachmentsRef.current.delete(data.attachmentId)
+            return
+          }
+          transfer.chunks.push(bytes)
+          transfer.receivedSize += bytes.byteLength
+          return
+        }
+
+        if (data?.type === 'attachment-end') {
+          const transfer = incomingAttachmentsRef.current.get(data.attachmentId)
+          if (!transfer || transfer.peerId !== connection.peer || transfer.messageId !== data.messageId || transfer.receivedSize !== transfer.size) {
+            incomingAttachmentsRef.current.delete(data.attachmentId)
+            return
+          }
+          incomingAttachmentsRef.current.delete(data.attachmentId)
+          void putRecord('attachments', {
+            id: data.attachmentId,
+            fileName: transfer.fileName,
+            mimeType: transfer.mimeType,
+            size: transfer.size,
+            blob: new Blob(transfer.chunks, { type: transfer.mimeType }),
+            createdAt: Date.now(),
+          }).then(() => acknowledgeReceivedMessage(data.messageId)).catch(() => {})
+          return
+        }
+
+        if (data?.type === 'message') {
+          void (async () => {
+            if (typeof data.message?.content !== 'string' || data.message.content.length > 50000) return
+            const attachmentIds = Array.isArray(data.message.attachmentIds)
+              ? data.message.attachmentIds.filter((id) => typeof id === 'string').slice(0, 4)
+              : []
+            const previousConversation = await getRecord('conversations', friend.id)
+            const conversationIsOpen = window.location.pathname === `/chats/${friend.id}`
             const incoming = {
               ...data.message,
+              attachmentIds,
               conversationId: friend.id,
               senderId: connection.peer,
               receiverId: profileRef.current?.id,
-              deliveryStatus: 'delivered',
+              deliveryStatus: attachmentIds.length ? 'receiving' : 'delivered',
             }
             await putRecord('messages', incoming)
             const conversation = {
               id: friend.id,
               friendId: friend.id,
-              lastMessage: incoming.content,
+              lastMessage: incoming.content || (incoming.fileName ? `Attachment: ${incoming.fileName}` : 'Attachment'),
               lastMessageAt: incoming.timestamp || Date.now(),
-              unreadCount: 0,
+              unreadCount: conversationIsOpen ? 0 : (previousConversation?.unreadCount || 0) + 1,
               createdAt: incoming.timestamp || Date.now(),
             }
             await putRecord('conversations', conversation)
             setConversations((current) => [...current.filter((item) => item.friendId !== friend.id), conversation])
-            connection.send({ type: 'ack', messageId: incoming.id })
+            if (attachmentIds.length) await acknowledgeReceivedMessage(incoming.id)
+            else connection.send({ type: 'ack', messageId: incoming.id })
             setMessagesRevision((revision) => revision + 1)
-          } else if (data?.type === 'ack' && typeof data.messageId === 'string') {
+          })().catch(() => {})
+          return
+        }
+
+        if (data?.type === 'ack' && typeof data.messageId === 'string') {
+          void (async () => {
             const message = await getRecord('messages', data.messageId)
             if (message) await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
             await deleteRecord('pending_messages', data.messageId).catch(() => {})
             setMessagesRevision((revision) => revision + 1)
-          }
-        } catch {}
+          })().catch(() => {})
+        }
       })
 
       connection.on('close', () => {
         if (connectionsRef.current.get(friend.id) !== connection) return
         connectionsRef.current.delete(friend.id)
         connectingFriendIds.delete(friend.id)
+        for (const [attachmentId, transfer] of incomingAttachmentsRef.current) {
+          if (transfer.peerId === connection.peer) incomingAttachmentsRef.current.delete(attachmentId)
+        }
         setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
       })
       connection.on('error', () => {
@@ -179,6 +291,7 @@ export function ChatProvider({ children }) {
         const peerId = getPeerId(friend)
         if (!peerId) continue
         const connection = peer.connect(peerId, {
+          serialization: 'binary',
           reliable: true,
           metadata: { profileId: profile.id, name: profileRef.current?.displayName, initiatorId: profile.id },
         })
@@ -235,13 +348,24 @@ export function ChatProvider({ children }) {
     setMessagesRevision((revision) => revision + 1)
   }
 
+  const markConversationRead = useCallback(async (friendId) => {
+    const conversation = await getRecord('conversations', friendId)
+    if (!conversation?.unreadCount) return
+    const updated = { ...conversation, unreadCount: 0 }
+    await putRecord('conversations', updated)
+    setConversations((current) => current.map((item) => item.id === friendId ? updated : item))
+  }, [])
+
   async function deleteConversation(friendId) {
     const [messages, pendingMessages] = await Promise.all([
       getAllRecords('messages'),
       getAllRecords('pending_messages'),
     ])
+    const conversationMessages = messages.filter((message) => message.conversationId === friendId)
+    const attachmentIds = [...new Set(conversationMessages.flatMap((message) => message.attachmentIds || []))]
     await Promise.all([
-      ...messages.filter((message) => message.conversationId === friendId).map((message) => deleteRecord('messages', message.id)),
+      ...conversationMessages.map((message) => deleteRecord('messages', message.id)),
+      ...attachmentIds.map((id) => deleteRecord('attachments', id)),
       ...pendingMessages.filter((message) => message.conversationId === friendId).map((message) => deleteRecord('pending_messages', message.id)),
       deleteRecord('conversations', friendId),
     ])
@@ -308,6 +432,7 @@ export function ChatProvider({ children }) {
     }
 
     const connection = peer.connect(peerId, {
+      serialization: 'binary',
       reliable: true,
       metadata: { profileId: profileRef.current?.id, name: profileRef.current?.displayName, initiatorId: profileRef.current?.id },
     })
@@ -321,7 +446,7 @@ export function ChatProvider({ children }) {
     const conversation = {
       id: friend.id,
       friendId: friend.id,
-      lastMessage: pendingMessage.content,
+      lastMessage: pendingMessage.content || (pendingMessage.fileName ? `Attachment: ${pendingMessage.fileName}` : 'Attachment'),
       lastMessageAt: pendingMessage.timestamp,
       unreadCount: 0,
       createdAt: pendingMessage.timestamp,
@@ -344,7 +469,7 @@ export function ChatProvider({ children }) {
     const connection = connectionsRef.current.get(friend.id)
     if (connection?.open) {
       try {
-        connection.send({ type: 'message', message: pendingMessage })
+        await sendMessagePayload(connection, pendingMessage)
         const latestMessage = await getRecord('messages', pendingMessage.id)
         const sentMessage = { ...pendingMessage, deliveryStatus: latestMessage?.deliveryStatus === 'delivered' ? 'delivered' : 'sent' }
         await putRecord('messages', sentMessage)
@@ -358,7 +483,7 @@ export function ChatProvider({ children }) {
   }
 
   return (
-    <ChatContext.Provider value={{ friends, conversations, loading, peerStatus, connectionStates, messagesRevision, clearChatData, deleteConversation, removeFriend, saveFriend, connectToFriend, sendChatMessage }}>
+    <ChatContext.Provider value={{ friends, conversations, unreadCount: conversations.reduce((total, item) => total + (item.unreadCount || 0), 0), loading, peerStatus, connectionStates, messagesRevision, clearChatData, markConversationRead, deleteConversation, removeFriend, saveFriend, connectToFriend, sendChatMessage }}>
       {children}
     </ChatContext.Provider>
   )
