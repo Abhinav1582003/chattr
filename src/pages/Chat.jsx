@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Paperclip, Smile, Send, MoreHorizontal, Copy, Trash2, CheckCheck, Clock3, FileText, X } from 'lucide-react'
+import { ArrowLeft, Paperclip, Smile, Send, MoreHorizontal, Copy, Trash2, Check, CheckCheck, Clock3, FileText, X } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useChat } from '../context/ChatContext'
 import { useAuth } from '../context/AuthContext'
@@ -45,7 +45,7 @@ export default function Chat() {
       active = false
       objectUrls.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [friendId, markConversationRead, messagesRevision])
+  }, [friend?.id, friendId, markConversationRead, messagesRevision])
 
   useEffect(() => {
     const viewport = window.visualViewport
@@ -186,7 +186,11 @@ export default function Chat() {
               {message.content && <p>{message.content}</p>}
               <div className="message-meta">
                 <time>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
-                {message.senderId === profile.id && (message.deliveryStatus === 'pending' ? <Clock3 size={12} /> : <CheckCheck size={12} />)}
+                {message.senderId === profile.id && (message.deliveryStatus === 'pending'
+                  ? <Clock3 size={12} title="Pending" />
+                  : message.deliveryStatus === 'seen'
+                    ? <CheckCheck size={13} title="Seen" />
+                    : <Check size={13} title="Delivered" />)}
               </div>
             </div>
             <div className="message-actions">

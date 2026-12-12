@@ -109,23 +109,35 @@ export function ChatProvider({ children }) {
       try {
         const pending = (await getAllRecords('pending_messages'))
           .filter((entry) => entry.conversationId === friend.id)
-        await Promise.all(pending.map((item) => Promise.all([
-          putRecord('pending_messages', { ...item, status: 'sent' }),
-          putRecord('messages', { ...item.payload, deliveryStatus: 'sent' }),
-        ])))
+        await Promise.all(pending.map(async (item) => {
+          await putRecord('pending_messages', { ...item, status: 'sent' })
+          if (item.kind !== 'seen_receipt' && item.payload) {
+            await putRecord('messages', { ...item.payload, deliveryStatus: 'sent' })
+          }
+        }))
 
         for (let index = 0; index < pending.length; index += 1) {
           if (!connection.open) break
           try {
-            await sendMessagePayload(connection, pending[index].payload)
+            const item = pending[index]
+            if (item.kind === 'seen_receipt') {
+              connection.send({ type: 'seen', messageId: item.messageId })
+              await deleteRecord('pending_messages', item.id)
+            } else {
+              await sendMessagePayload(connection, item.payload)
+            }
           } catch {
-            await Promise.all(pending.slice(index).map((item) => Promise.all([
-              putRecord('pending_messages', { ...item, status: 'pending' }),
-              putRecord('messages', { ...item.payload, deliveryStatus: 'pending' }),
-            ])))
+            await Promise.all(pending.slice(index).map(async (item) => {
+              await putRecord('pending_messages', { ...item, status: 'pending' })
+              if (item.kind !== 'seen_receipt' && item.payload) {
+                await putRecord('messages', { ...item.payload, deliveryStatus: 'pending' })
+              }
+            }))
             break
           }
         }
+        const remaining = await getAllRecords('pending_messages')
+        if (!remaining.some((item) => item.conversationId === friend.id)) pendingFriendIdsRef.current.delete(friend.id)
         setMessagesRevision((revision) => revision + 1)
       } catch {
         setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
@@ -181,8 +193,10 @@ export function ChatProvider({ children }) {
           if (!message) return
           const attachments = await Promise.all((message.attachmentIds || []).map((id) => getRecord('attachments', id)))
           if (attachments.some((attachment) => !attachment)) return
-          await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
+          const wasSeen = window.location.pathname === `/chats/${friend.id}`
+          await putRecord('messages', { ...message, deliveryStatus: wasSeen ? 'seen' : 'delivered' })
           connection.send({ type: 'ack', messageId })
+          if (wasSeen) connection.send({ type: 'seen', messageId })
           setMessagesRevision((revision) => revision + 1)
         } catch {}
       }
@@ -253,7 +267,7 @@ export function ChatProvider({ children }) {
               conversationId: friend.id,
               senderId: connection.peer,
               receiverId: profileRef.current?.id,
-              deliveryStatus: attachmentIds.length ? 'receiving' : 'delivered',
+              deliveryStatus: attachmentIds.length ? 'receiving' : conversationIsOpen ? 'seen' : 'delivered',
             }
             await putRecord('messages', incoming)
             const conversation = {
@@ -267,7 +281,10 @@ export function ChatProvider({ children }) {
             await putRecord('conversations', conversation)
             setConversations((current) => [...current.filter((item) => item.friendId !== friend.id), conversation])
             if (attachmentIds.length) await acknowledgeReceivedMessage(incoming.id)
-            else connection.send({ type: 'ack', messageId: incoming.id })
+            else {
+              connection.send({ type: 'ack', messageId: incoming.id })
+              if (conversationIsOpen) connection.send({ type: 'seen', messageId: incoming.id })
+            }
             setMessagesRevision((revision) => revision + 1)
           })().catch(() => {})
           return
@@ -276,11 +293,23 @@ export function ChatProvider({ children }) {
         if (data?.type === 'ack' && typeof data.messageId === 'string') {
           void (async () => {
             const message = await getRecord('messages', data.messageId)
-            if (message) await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
+            if (message && message.deliveryStatus !== 'seen') await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
             await deleteRecord('pending_messages', data.messageId).catch(() => {})
             const pendingMessages = await getAllRecords('pending_messages')
             if (!pendingMessages.some((item) => item.conversationId === friend.id)) pendingFriendIdsRef.current.delete(friend.id)
             setMessagesRevision((revision) => revision + 1)
+          })().catch(() => {})
+          return
+        }
+
+        if (data?.type === 'seen' && typeof data.messageId === 'string') {
+          void (async () => {
+            const message = await getRecord('messages', data.messageId)
+            if (message?.senderId === profileRef.current?.id) {
+              await putRecord('messages', { ...message, deliveryStatus: 'seen' })
+              await deleteRecord('pending_messages', message.id).catch(() => {})
+              setMessagesRevision((revision) => revision + 1)
+            }
           })().catch(() => {})
         }
       })
@@ -379,11 +408,44 @@ export function ChatProvider({ children }) {
   }
 
   const markConversationRead = useCallback(async (friendId) => {
-    const conversation = await getRecord('conversations', friendId)
-    if (!conversation?.unreadCount) return
-    const updated = { ...conversation, unreadCount: 0 }
-    await putRecord('conversations', updated)
-    setConversations((current) => current.map((item) => item.id === friendId ? updated : item))
+    const [conversation, rows] = await Promise.all([
+      getRecord('conversations', friendId),
+      getAllRecords('messages'),
+    ])
+    if (conversation?.unreadCount) {
+      const updated = { ...conversation, unreadCount: 0 }
+      await putRecord('conversations', updated)
+      setConversations((current) => current.map((item) => item.id === friendId ? updated : item))
+    }
+
+    const friend = friendsRef.current.find((item) => item.id === friendId)
+    const peerId = friend && getPeerId(friend)
+    if (!peerId) return
+    const incoming = rows.filter((message) => message.conversationId === friendId && message.senderId === peerId && message.deliveryStatus !== 'seen')
+    if (!incoming.length) return
+    await Promise.all(incoming.map((message) => putRecord('messages', { ...message, deliveryStatus: 'seen' })))
+    setMessagesRevision((revision) => revision + 1)
+
+    const connection = connectionsRef.current.get(friendId)
+    await Promise.all(incoming.map(async (message) => {
+      if (connection?.open) {
+        try {
+          connection.send({ type: 'seen', messageId: message.id })
+          return
+        } catch {}
+      }
+      const receiptId = `seen-${message.id}`
+      await putRecord('pending_messages', {
+        id: receiptId,
+        kind: 'seen_receipt',
+        conversationId: friendId,
+        receiverId: peerId,
+        messageId: message.id,
+        createdAt: Date.now(),
+        status: 'pending',
+      })
+      pendingFriendIdsRef.current.add(friendId)
+    }))
   }, [])
 
   async function deleteConversation(friendId) {
@@ -523,7 +585,10 @@ export function ChatProvider({ children }) {
       try {
         await sendMessagePayload(connection, pendingMessage)
         const latestMessage = await getRecord('messages', pendingMessage.id)
-        const sentMessage = { ...pendingMessage, deliveryStatus: latestMessage?.deliveryStatus === 'delivered' ? 'delivered' : 'sent' }
+        const deliveryStatus = latestMessage?.deliveryStatus === 'seen'
+          ? 'seen'
+          : latestMessage?.deliveryStatus === 'delivered' ? 'delivered' : 'sent'
+        const sentMessage = { ...pendingMessage, deliveryStatus }
         await putRecord('messages', sentMessage)
         setMessagesRevision((revision) => revision + 1)
         return sentMessage
