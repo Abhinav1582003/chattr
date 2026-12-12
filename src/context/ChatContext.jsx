@@ -58,8 +58,10 @@ export function ChatProvider({ children }) {
   const [messagesRevision, setMessagesRevision] = useState(0)
   const peerRef = useRef(null)
   const connectionsRef = useRef(new Map())
+  const connectionTimeoutsRef = useRef(new Map())
   const connectingFriendIdsRef = useRef(new Set())
   const pendingConnectionsRef = useRef(new Map())
+  const pendingFriendIdsRef = useRef(new Set())
   const pendingFlushRef = useRef(new Set())
   const incomingAttachmentsRef = useRef(new Map())
   const attachConnectionRef = useRef(null)
@@ -76,12 +78,13 @@ export function ChatProvider({ children }) {
 
   useEffect(() => {
     let active = true
-    Promise.all([getAllRecords('friends'), getAllRecords('conversations')])
-      .then(([friendRows, conversationRows]) => {
+    Promise.all([getAllRecords('friends'), getAllRecords('conversations'), getAllRecords('pending_messages')])
+      .then(([friendRows, conversationRows, pendingMessages]) => {
         if (!active) return
         setFriends(friendRows)
         setConversations(conversationRows)
         setConnectionStates({})
+        pendingFriendIdsRef.current = new Set(pendingMessages.map((message) => message.conversationId))
       })
       .catch(() => {})
       .finally(() => {
@@ -97,6 +100,7 @@ export function ChatProvider({ children }) {
     const activeConnections = connectionsRef.current
     const pendingConnections = pendingConnectionsRef.current
     const connectingFriendIds = connectingFriendIdsRef.current
+    const connectionTimeouts = connectionTimeoutsRef.current
     peerRef.current = peer
 
     async function flushPendingMessages(connection, friend) {
@@ -149,10 +153,22 @@ export function ChatProvider({ children }) {
       connectingFriendIds.add(friend.id)
       setConnectionStates((current) => ({ ...current, [friend.id]: 'connecting' }))
 
+      const timeout = window.setTimeout(() => {
+        if (connectionsRef.current.get(friend.id) !== connection || connection.open) return
+        connectionsRef.current.delete(friend.id)
+        connectingFriendIds.delete(friend.id)
+        connectionTimeouts.delete(friend.id)
+        setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
+        connection.close()
+      }, 12000)
+      connectionTimeouts.set(friend.id, timeout)
+
       let openHandled = false
       const handleOpen = () => {
         if (openHandled) return
         openHandled = true
+        window.clearTimeout(connectionTimeouts.get(friend.id))
+        connectionTimeouts.delete(friend.id)
         connectingFriendIds.delete(friend.id)
         setConnectionStates((current) => ({ ...current, [friend.id]: 'connected' }))
         flushPendingMessages(connection, friend)
@@ -262,6 +278,8 @@ export function ChatProvider({ children }) {
             const message = await getRecord('messages', data.messageId)
             if (message) await putRecord('messages', { ...message, deliveryStatus: 'delivered' })
             await deleteRecord('pending_messages', data.messageId).catch(() => {})
+            const pendingMessages = await getAllRecords('pending_messages')
+            if (!pendingMessages.some((item) => item.conversationId === friend.id)) pendingFriendIdsRef.current.delete(friend.id)
             setMessagesRevision((revision) => revision + 1)
           })().catch(() => {})
         }
@@ -270,6 +288,8 @@ export function ChatProvider({ children }) {
       connection.on('close', () => {
         if (connectionsRef.current.get(friend.id) !== connection) return
         connectionsRef.current.delete(friend.id)
+        window.clearTimeout(connectionTimeouts.get(friend.id))
+        connectionTimeouts.delete(friend.id)
         connectingFriendIds.delete(friend.id)
         for (const [attachmentId, transfer] of incomingAttachmentsRef.current) {
           if (transfer.peerId === connection.peer) incomingAttachmentsRef.current.delete(attachmentId)
@@ -278,8 +298,12 @@ export function ChatProvider({ children }) {
       })
       connection.on('error', () => {
         if (connectionsRef.current.get(friend.id) !== connection) return
+        connectionsRef.current.delete(friend.id)
+        window.clearTimeout(connectionTimeouts.get(friend.id))
+        connectionTimeouts.delete(friend.id)
         connectingFriendIds.delete(friend.id)
         setConnectionStates((current) => ({ ...current, [friend.id]: 'disconnected' }))
+        connection.close()
       })
       if (connection.open) handleOpen()
     }
@@ -332,11 +356,17 @@ export function ChatProvider({ children }) {
       if (newFriend) await putRecord('friends', friend)
     })
     peer.on('disconnected', () => setPeerStatusState({ profileId: profile.id, status: 'disconnected' }))
-    peer.on('error', () => setPeerStatusState({ profileId: profile.id, status: 'offline' }))
+    peer.on('error', (error) => {
+      const status = error?.type === 'peer-unavailable' ? 'online' : 'offline'
+      setPeerStatusState({ profileId: profile.id, status })
+    })
 
     return () => {
       activeConnections.clear()
+      connectionTimeouts.forEach((timeout) => window.clearTimeout(timeout))
+      connectionTimeouts.clear()
       pendingConnections.clear()
+      pendingFriendIdsRef.current.clear()
       connectingFriendIds.clear()
       peer.destroy()
     }
@@ -370,6 +400,7 @@ export function ChatProvider({ children }) {
       deleteRecord('conversations', friendId),
     ])
     setConversations((current) => current.filter((conversation) => conversation.friendId !== friendId && conversation.id !== friendId))
+    pendingFriendIdsRef.current.delete(friendId)
     setMessagesRevision((revision) => revision + 1)
   }
 
@@ -385,6 +416,7 @@ export function ChatProvider({ children }) {
     }
     connectionsRef.current.get(friendId)?.close()
     connectionsRef.current.delete(friendId)
+    pendingFriendIdsRef.current.delete(friendId)
     await deleteConversation(friendId)
     await deleteRecord('friends', friendId)
     setFriends((current) => current.filter((friend) => friend.id !== friendId))
@@ -440,6 +472,25 @@ export function ChatProvider({ children }) {
     return true
   }, [])
 
+  useEffect(() => {
+    if (peerStatus !== 'online') return undefined
+
+    function retryPendingConnections() {
+      const path = window.location.pathname
+      for (const friend of friendsRef.current) {
+        const chatIsOpen = path === `/chats/${friend.id}`
+        if (!pendingFriendIdsRef.current.has(friend.id) && !chatIsOpen) continue
+        const connection = connectionsRef.current.get(friend.id)
+        if (connection?.open || connectingFriendIdsRef.current.has(friend.id)) continue
+        connectToFriend(friend)
+      }
+    }
+
+    retryPendingConnections()
+    const timer = window.setInterval(retryPendingConnections, 5000)
+    return () => window.clearInterval(timer)
+  }, [connectToFriend, peerStatus])
+
   async function sendChatMessage(friend, message) {
     const peerId = getPeerId(friend)
     const pendingMessage = { ...message, receiverId: peerId, deliveryStatus: 'pending' }
@@ -464,6 +515,7 @@ export function ChatProvider({ children }) {
       }),
       putRecord('conversations', conversation),
     ])
+    pendingFriendIdsRef.current.add(friend.id)
     setConversations((current) => [...current.filter((item) => item.friendId !== friend.id), conversation])
 
     const connection = connectionsRef.current.get(friend.id)
