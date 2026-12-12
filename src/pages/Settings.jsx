@@ -8,7 +8,7 @@ import { getAllRecords, putRecord } from '../services/database/db'
 export default function Settings() {
   const navigate = useNavigate()
   const { profile, deleteProfile, lockApp, logout } = useAuth()
-  const { clearChatData } = useChat()
+  const { clearChatData, peerStatus } = useChat()
   const fileRef = useRef(null)
   const [confirm, setConfirm] = useState(null)
   const [storage, setStorage] = useState({ conversations: 0, messages: 0, bytes: 0 })
@@ -90,7 +90,7 @@ export default function Settings() {
         <div><Database size={18} /><strong>{(storage.bytes / 1024 / 1024).toFixed(1)} MB</strong><span>Attachments</span></div>
       </div></section>
 
-      <section className="settings-section"><h2>Connection</h2><div className="connection-status"><Cable size={18} /><div><strong>No active peer connection</strong><p>WebRTC setup and signaling are handled in the connection phase.</p></div></div><button className="secondary-button" onClick={() => navigate('/friends')}><RotateCcw size={16} /> Open connection setup</button></section>
+      <section className="settings-section"><h2>Connection</h2><div className="connection-status"><Cable size={18} /><div><strong>{peerStatus === 'online' ? 'Ready to connect' : peerStatus === 'connecting' ? 'Connecting to peer service' : 'Peer service unavailable'}</strong><p>Messages travel directly between devices. Both friends need to be online.</p></div></div><button className="secondary-button" onClick={() => navigate('/friends')}><RotateCcw size={16} /> Open connection setup</button></section>
 
       {confirm && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setConfirm(null)}>
         <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">

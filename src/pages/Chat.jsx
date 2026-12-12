@@ -3,12 +3,12 @@ import { ArrowLeft, Paperclip, Smile, Send, MoreHorizontal, Copy, Trash2, CheckC
 import { useNavigate, useParams } from 'react-router-dom'
 import { useChat } from '../context/ChatContext'
 import { useAuth } from '../context/AuthContext'
-import { getAllRecords, putRecord, deleteRecord } from '../services/database/db'
+import { getAllRecords, deleteRecord } from '../services/database/db'
 
 export default function Chat() {
   const { friendId } = useParams()
   const navigate = useNavigate()
-  const { friends } = useChat()
+  const { friends, peerStatus, connectionStates, connectToFriend, sendChatMessage, messagesRevision } = useChat()
   const { profile } = useAuth()
   const friend = friends.find((item) => item.id === friendId)
   const [messages, setMessages] = useState([])
@@ -20,7 +20,11 @@ export default function Chat() {
     getAllRecords('messages').then((rows) => {
       setMessages(rows.filter((message) => message.conversationId === friendId).sort((a, b) => a.timestamp - b.timestamp))
     }).catch(() => {})
-  }, [friendId])
+  }, [friendId, messagesRevision])
+
+  useEffect(() => {
+    if (friend && peerStatus === 'online') connectToFriend(friend)
+  }, [friend, peerStatus, connectToFriend])
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
@@ -32,7 +36,7 @@ export default function Chat() {
       id: crypto.randomUUID(),
       conversationId: friendId,
       senderId: profile.id,
-      receiverId: friendId,
+      receiverId: friend.peerId || friendId,
       content: draft.trim(),
       messageType: 'text',
       timestamp: Date.now(),
@@ -40,10 +44,8 @@ export default function Chat() {
       replyTo: null,
       attachmentIds: [],
     }
-    await putRecord('messages', message)
-    await putRecord('pending_messages', { id: message.id, conversationId: friendId, receiverId: friendId, payload: message, createdAt: Date.now(), retryCount: 0, status: 'pending' })
-    await putRecord('conversations', { id: friendId, friendId, lastMessage: message.content, lastMessageAt: message.timestamp, unreadCount: 0, createdAt: message.timestamp })
-    setMessages((current) => [...current, message])
+    const savedMessage = await sendChatMessage(friend, message)
+    setMessages((current) => [...current, savedMessage])
     setDraft('')
   }
 
@@ -65,7 +67,8 @@ export default function Chat() {
         <div className="avatar">
           {friend.avatar ? <img src={friend.avatar} alt="" /> : <span>{friend.displayName.charAt(0).toUpperCase()}</span>}
         </div>
-        <div className="chat-header-copy"><strong>{friend.displayName}</strong><span>Not connected</span></div>
+        <div className="chat-header-copy"><strong>{friend.displayName}</strong><span>{connectionStates[friend.id] === 'connected' ? 'Connected' : connectionStates[friend.id] === 'connecting' ? 'Connecting…' : peerStatus === 'offline' ? 'Connection service unavailable' : friend.peerId ? 'Not connected' : 'Invitation needed'}</span></div>
+        {friend.peerId && connectionStates[friend.id] !== 'connected' && <button className="secondary-button connect-button" onClick={() => connectToFriend(friend)}>Connect</button>}
         <button className="icon-button chat-more" onClick={() => setMenuOpen((open) => !open)} aria-label="Conversation options"><MoreHorizontal size={19} /></button>
         {menuOpen && <div className="chat-menu"><button onClick={() => navigate('/friends')}>Connection details</button></div>}
       </header>
@@ -77,7 +80,7 @@ export default function Chat() {
               {friend.avatar ? <img src={friend.avatar} alt="" /> : <span>{friend.displayName.charAt(0).toUpperCase()}</span>}
             </div>
             <h2>{friend.displayName}</h2>
-            <p>Messages appear here after a connection is established. Drafting is available locally while you set up signaling.</p>
+            <p>{friend.peerId ? 'Connect with your friend to exchange messages. Messages sent while offline stay queued on this device.' : 'Add this friend using their Chattr invitation to enable messaging.'}</p>
           </div>
         ) : messages.map((message) => (
           <article className={`message-row ${message.senderId === profile.id ? 'sent' : 'received'}`} key={message.id}>

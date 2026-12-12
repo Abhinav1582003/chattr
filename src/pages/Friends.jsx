@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { Copy, Plus, ScanLine, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Copy, Plus, ScanLine, ShieldCheck, X } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
+import { BrowserQRCodeReader } from '@zxing/browser'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useChat } from '../context/ChatContext'
@@ -8,12 +9,45 @@ import { useChat } from '../context/ChatContext'
 export default function Friends() {
   const navigate = useNavigate()
   const { profile } = useAuth()
-  const { friends, saveFriend } = useChat()
+  const { friends, connectionStates, saveFriend } = useChat()
   const [tab, setTab] = useState('add')
   const [name, setName] = useState('')
   const [importCode, setImportCode] = useState('')
   const [copied, setCopied] = useState(false)
-  const invitation = JSON.stringify({ type: 'chattr-profile-invitation', version: 1, name: profile?.displayName, userId: profile?.id })
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [scanError, setScanError] = useState('')
+  const [formError, setFormError] = useState('')
+  const videoRef = useRef(null)
+  const invitation = JSON.stringify({ type: 'chattr-profile-invitation', version: 1, name: profile?.displayName, userId: profile?.id, peerId: profile?.id })
+
+  useEffect(() => {
+    if (!scannerOpen) return undefined
+    let active = true
+    let controls
+    const reader = new BrowserQRCodeReader()
+
+    reader.decodeFromVideoDevice(undefined, videoRef.current, (result) => {
+      if (!result || !active) return
+      const code = result.getText()
+      setImportCode(code)
+      try {
+        const decoded = JSON.parse(code)
+        if (decoded.type === 'chattr-profile-invitation') setName(decoded.name || '')
+      } catch {}
+      setScannerOpen(false)
+      setScanError('')
+    }).then((scannerControls) => {
+      controls = scannerControls
+      if (!active) controls.stop()
+    }).catch(() => {
+      if (active) setScanError('Camera could not be opened. Allow camera access and use HTTPS or localhost.')
+    })
+
+    return () => {
+      active = false
+      controls?.stop()
+    }
+  }, [scannerOpen])
 
   async function copyInvitation() {
     await navigator.clipboard.writeText(invitation)
@@ -23,8 +57,25 @@ export default function Friends() {
 
   async function addByName(event) {
     event.preventDefault()
-    if (!name.trim()) return
-    await saveFriend({ displayName: name.trim(), invitationId: importCode.trim() || null })
+    setFormError('')
+    let decodedInvitation = null
+    if (importCode.trim()) {
+      try {
+        decodedInvitation = JSON.parse(importCode.trim())
+        if (decodedInvitation.type !== 'chattr-profile-invitation' || !decodedInvitation.userId) throw new Error()
+      } catch {
+        setFormError('That code is not a valid Chattr invitation.')
+        return
+      }
+    }
+    const displayName = decodedInvitation?.name?.trim() || name.trim()
+    if (!displayName) return
+    const peerId = decodedInvitation?.peerId || decodedInvitation?.userId || null
+    if (peerId === profile?.id) {
+      setFormError('You cannot add your own invitation.')
+      return
+    }
+    await saveFriend({ displayName, invitationId: importCode.trim() || null, peerId })
     setName('')
     setImportCode('')
   }
@@ -42,16 +93,18 @@ export default function Friends() {
           <section className="friend-panel invitation-panel">
             <div className="panel-heading"><div><p className="eyebrow">Your invitation</p><h2>Share connection setup</h2></div><ShieldCheck size={20} /></div>
             <div className="qr-frame"><QRCodeSVG value={invitation} size={168} marginSize={1} /></div>
-            <p className="panel-note">This code identifies the setup, not your chat history. Manual WebRTC signaling will be completed in the connection phase.</p>
+            <p className="panel-note">Share this code with your friend so they can add you and start a private peer connection.</p>
             <button className="secondary-button full-button" onClick={copyInvitation}><Copy size={17} /> {copied ? 'Invitation copied' : 'Copy invitation'}</button>
           </section>
 
           <section className="friend-panel">
-            <div className="panel-heading"><div><p className="eyebrow">Import</p><h2>Add a friend locally</h2></div><ScanLine size={20} /></div>
+            <div className="panel-heading"><div><p className="eyebrow">Import</p><h2>Connect with a friend</h2></div><ScanLine size={20} /></div>
             <form className="compact-form" onSubmit={addByName}>
-              <label className="field"><span>Friend name</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder="Name for this device" required /></label>
-              <label className="field"><span>Invitation code <em>Optional</em></span><textarea value={importCode} onChange={(event) => setImportCode(event.target.value)} placeholder="Paste an invitation or connection code" rows={4} /></label>
-              <button className="primary-button full-button" type="submit" disabled={!name.trim()}><Plus size={17} /> Save friend</button>
+              <button className="secondary-button full-button" type="button" onClick={() => { setScanError(''); setScannerOpen(true) }}><ScanLine size={17} /> Scan friend QR</button>
+              <label className="field"><span>Friend name</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder="Filled from invitation" /></label>
+              <label className="field"><span>Invitation code</span><textarea value={importCode} onChange={(event) => setImportCode(event.target.value)} placeholder="Scan or paste your friend's invitation" rows={4} /></label>
+              {formError && <div className="form-error" role="alert">{formError}</div>}
+              <button className="primary-button full-button" type="submit" disabled={!name.trim() && !importCode.trim()}><Plus size={17} /> Add friend</button>
             </form>
           </section>
         </div>
@@ -60,12 +113,20 @@ export default function Friends() {
           {friends.length === 0 ? <div className="small-empty"><h2>No saved friends</h2><p>Friends you save locally will appear here.</p></div> : friends.map((friend) => (
             <button className="person-row" key={friend.id} onClick={() => navigate(`/chats/${friend.id}`)}>
               <div className="avatar">{friend.avatar ? <img src={friend.avatar} alt="" /> : <span>{friend.displayName.charAt(0).toUpperCase()}</span>}</div>
-              <div><strong>{friend.displayName}</strong><span>{friend.invitationId ? 'Invitation saved' : 'Local contact'}</span></div>
-              <span className="status-dot neutral" title="Not connected" />
+              <div><strong>{friend.displayName}</strong><span>{connectionStates[friend.id] === 'connected' ? 'Connected' : connectionStates[friend.id] === 'connecting' ? 'Connecting' : friend.peerId ? 'Not connected' : 'Invitation needed'}</span></div>
+              <span className={`status-dot ${connectionStates[friend.id] === 'connected' ? 'online' : 'neutral'}`} title={connectionStates[friend.id] === 'connected' ? 'Connected' : 'Not connected'} />
             </button>
           ))}
         </section>
       )}
+
+      {scannerOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setScannerOpen(false)}>
+        <section className="confirm-modal scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title">
+          <div className="scanner-heading"><h2 id="scanner-title">Scan friend QR</h2><button className="icon-button" type="button" onClick={() => setScannerOpen(false)} aria-label="Close scanner"><X size={17} /></button></div>
+          <video ref={videoRef} className="scanner-video" muted playsInline />
+          {scanError ? <p className="form-error" role="alert">{scanError}</p> : <p className="panel-note">Point the camera at your friend's Chattr invitation.</p>}
+        </section>
+      </div>}
     </div>
   )
 }

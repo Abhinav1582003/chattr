@@ -172,6 +172,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .person-row div:nth-child(2) span { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; }
 .status-dot.neutral { background: var(--muted); }
+.status-dot.online { background: #55d68b; box-shadow: 0 0 10px rgba(85, 214, 139, .5); }
 .small-empty { min-height: 300px; display: grid; place-content: center; text-align: center; color: var(--muted); }
 .small-empty h2 { color: var(--text); }
 
@@ -212,6 +213,11 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 .confirm-modal h2 { margin: 0 0 8px; }
 .confirm-modal p { color: var(--muted); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.scanner-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.scanner-heading h2 { margin: 0; }
+.scanner-video { width: 100%; aspect-ratio: 4 / 3; margin-top: 16px; border: 1px solid var(--border); border-radius: 8px; background: #080909; object-fit: cover; }
+.scanner-dialog .panel-note { margin: 12px 0 0; }
+.connect-button { min-height: 34px; padding: 0 10px; font-size: 12px; }
 
 .welcome-visual, .visual-topbar, .search-box, .profile-strip, .chat-header, .chat-menu, .composer,
 .segmented-control, .friend-panel, .profile-card, .info-band, .storage-grid > div,
@@ -258,6 +264,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   .chat-page { height: calc(100svh - 68px); grid-template-rows: 64px minmax(0, 1fr) 68px; }
   .mobile-back { display: grid; }
   .chat-header { padding: 0 10px; }
+  .chat-header .connect-button { padding: 0 8px; }
   .chat-header .avatar { width: 38px; height: 38px; }
   .message-area { padding: 18px 12px; }
   .message-bubble { max-width: 82%; }
