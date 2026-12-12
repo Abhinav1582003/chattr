@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Plus, ScanLine, ShieldCheck, X } from 'lucide-react'
+import { Copy, Plus, ScanLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { BrowserQRCodeReader } from '@zxing/browser'
 import { useNavigate } from 'react-router-dom'
@@ -9,7 +9,7 @@ import { useChat } from '../context/ChatContext'
 export default function Friends() {
   const navigate = useNavigate()
   const { profile } = useAuth()
-  const { friends, connectionStates, saveFriend } = useChat()
+  const { friends, connectionStates, saveFriend, removeFriend } = useChat()
   const [tab, setTab] = useState('add')
   const [name, setName] = useState('')
   const [importCode, setImportCode] = useState('')
@@ -17,6 +17,7 @@ export default function Friends() {
   const [scannerOpen, setScannerOpen] = useState(false)
   const [scanError, setScanError] = useState('')
   const [formError, setFormError] = useState('')
+  const [friendToRemove, setFriendToRemove] = useState(null)
   const videoRef = useRef(null)
   const invitation = JSON.stringify({ type: 'chattr-profile-invitation', version: 1, name: profile?.displayName, userId: profile?.id, peerId: profile?.id })
 
@@ -111,14 +112,25 @@ export default function Friends() {
       ) : (
         <section className="people-list">
           {friends.length === 0 ? <div className="small-empty"><h2>No saved friends</h2><p>Friends you save locally will appear here.</p></div> : friends.map((friend) => (
-            <button className="person-row" key={friend.id} onClick={() => navigate(`/chats/${friend.id}`)}>
-              <div className="avatar">{friend.avatar ? <img src={friend.avatar} alt="" /> : <span>{friend.displayName.charAt(0).toUpperCase()}</span>}</div>
-              <div><strong>{friend.displayName}</strong><span>{connectionStates[friend.id] === 'connected' ? 'Connected' : connectionStates[friend.id] === 'connecting' ? 'Connecting' : friend.peerId ? 'Not connected' : 'Invitation needed'}</span></div>
-              <span className={`status-dot ${connectionStates[friend.id] === 'connected' ? 'online' : 'neutral'}`} title={connectionStates[friend.id] === 'connected' ? 'Connected' : 'Not connected'} />
-            </button>
+            <div className="person-row" key={friend.id}>
+              <button className="person-open" onClick={() => navigate(`/chats/${friend.id}`)}>
+                <div className="avatar">{friend.avatar ? <img src={friend.avatar} alt="" /> : <span>{friend.displayName.charAt(0).toUpperCase()}</span>}</div>
+                <div><strong>{friend.displayName}</strong><span>{connectionStates[friend.id] === 'connected' ? 'Connected' : connectionStates[friend.id] === 'connecting' ? 'Connecting' : friend.peerId ? 'Not connected' : 'Invitation needed'}</span></div>
+                <span className={`status-dot ${connectionStates[friend.id] === 'connected' ? 'online' : 'neutral'}`} title={connectionStates[friend.id] === 'connected' ? 'Connected' : 'Not connected'} />
+              </button>
+              <button className="icon-button friend-remove" onClick={() => setFriendToRemove(friend)} aria-label={`Remove ${friend.displayName}`} title="Remove friend"><Trash2 size={17} /></button>
+            </div>
           ))}
         </section>
       )}
+
+      {friendToRemove && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setFriendToRemove(null)}>
+        <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="remove-friend-title">
+          <h2 id="remove-friend-title">Remove {friendToRemove.displayName}?</h2>
+          <p>This also deletes the saved conversation and pending messages from this device.</p>
+          <div className="modal-actions"><button className="secondary-button" onClick={() => setFriendToRemove(null)}>Cancel</button><button className="danger-button" onClick={async () => { await removeFriend(friendToRemove.id); setFriendToRemove(null) }}>Remove friend</button></div>
+        </section>
+      </div>}
 
       {scannerOpen && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setScannerOpen(false)}>
         <section className="confirm-modal scanner-dialog" role="dialog" aria-modal="true" aria-labelledby="scanner-title">

@@ -44,9 +44,12 @@ export default function Chat() {
       replyTo: null,
       attachmentIds: [],
     }
-    const savedMessage = await sendChatMessage(friend, message)
-    setMessages((current) => [...current, savedMessage])
+    setMessages((current) => [...current, message])
     setDraft('')
+    try {
+      const savedMessage = await sendChatMessage(friend, message)
+      setMessages((current) => current.map((item) => item.id === savedMessage.id ? savedMessage : item))
+    } catch {}
   }
 
   async function copyMessage(content) {
